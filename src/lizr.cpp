@@ -210,7 +210,9 @@ T clamp(T v, T min, T max)
 
 EXPORT bool lizr_f32_range(lizr_buffer* buf, float* v, float min, float max, uint32_t num_bits)
 {
-    assert(min <= max);
+    assert(num_bits > 0);
+    assert(num_bits <= 64);
+    assert(min < max);
     if (buf->mode == LIZR_MODE_READ) {
         *v = {};
         uint64_t temp;
