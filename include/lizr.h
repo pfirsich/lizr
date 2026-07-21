@@ -40,7 +40,11 @@ lizr_buffer lizr_reader(const void* data, size_t size);
 // data_size exists mainly so data can be zeroed. If you read e.g. 20 bits into a 32 bit integer
 // one byte will be untouched and this will help you zero it out properly.
 bool lizr_bits(lizr_buffer* buf, void* data, size_t data_size, size_t num_bits);
+bool lizr_skip(lizr_buffer* buf, size_t num_bits); // read: consume, write: appends zero
 bool lizr_align_byte(lizr_buffer* buf);
+// new_position_bits must be before the current cursor
+bool lizr_rewind(lizr_buffer* buf, size_t new_position_bits);
+
 bool lizr_f32_range(lizr_buffer* buf, float* v, float min, float max, uint32_t num_bits);
 bool lizr_u64_range(lizr_buffer* buf, uint64_t* v, uint64_t min, uint64_t max);
 bool lizr_i64_range(lizr_buffer* buf, int64_t* v, int64_t min, int64_t max);

@@ -184,16 +184,68 @@ EXPORT bool lizr_bits(lizr_buffer* buf, void* data, size_t data_size, size_t num
     }
 }
 
-EXPORT bool lizr_align_byte(lizr_buffer* buf)
+template <typename T>
+static constexpr T min(T a, T b)
 {
-    const auto align = 8 - (buf->cursor_bits % 8);
-    if (align == 8) {
-        return true;
-    }
-    if (buf->cursor_bits + align > buf->capacity_bits) {
+    return a < b ? a : b;
+}
+
+static constexpr size_t num_bytes_for_bits(size_t bits)
+{
+    return bits / 8 + (bits % 8 != 0);
+}
+
+EXPORT bool lizr_skip(lizr_buffer* buf, size_t num_bits)
+{
+    if (buf->error) {
         return false;
     }
-    buf->cursor_bits += align;
+
+    if (num_bits > buf->capacity_bits - buf->cursor_bits) {
+        buf->error
+            = buf->mode == LIZR_MODE_READ ? LIZR_ERROR_INPUT_EXHAUSTED : LIZR_ERROR_OUTPUT_FULL;
+        return false;
+    }
+
+    if (buf->mode == LIZR_MODE_WRITE) {
+        const auto first_new_byte = num_bytes_for_bits(buf->cursor_bits);
+        const auto end_byte = num_bytes_for_bits(buf->cursor_bits + num_bits);
+        if (first_new_byte < end_byte) {
+            memset(buf->data.output + first_new_byte, 0, end_byte - first_new_byte);
+        }
+    }
+
+    buf->cursor_bits += num_bits;
+    return true;
+}
+
+EXPORT bool lizr_align_byte(lizr_buffer* buf)
+{
+    const auto misalignment = buf->cursor_bits % 8;
+    if (misalignment) {
+        return lizr_skip(buf, 8 - misalignment);
+    }
+    return !buf->error;
+}
+
+EXPORT bool lizr_rewind(lizr_buffer* buf, size_t new_position_bits)
+{
+    if (buf->error) {
+        return false;
+    }
+    assert(new_position_bits <= buf->cursor_bits);
+    if (buf->mode == LIZR_MODE_WRITE) {
+        const auto old_end_byte = num_bytes_for_bits(buf->cursor_bits);
+        const auto new_end_byte = num_bytes_for_bits(new_position_bits);
+        const auto new_bit = new_position_bits % 8;
+        if (new_bit) {
+            buf->data.output[new_position_bits / 8] &= (uint8_t)ones(new_bit);
+        }
+        if (new_end_byte < old_end_byte) {
+            memset(buf->data.output + new_end_byte, 0, old_end_byte - new_end_byte);
+        }
+    }
+    buf->cursor_bits = new_position_bits;
     return true;
 }
 
