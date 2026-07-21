@@ -48,22 +48,21 @@ static uint8_t read_bits(
     assert(bit_idx < 8);
     assert(num_bits <= 8);
     assert(byte_idx * 8 + bit_idx + num_bits <= data.size() * 8);
-    if (bit_idx == 0) {
-        return data[byte_idx] & (uint8_t)ones(num_bits);
-    } else {
-        // If we read e.g. num_bits=4 bits from bit_idx=6, then that means
-        // we should already have read 6 bits from the first byte, so we shift those away.
-        // then we take the remaining 2 upper bits.
-        // and 2 are left from the next byte, which we have to shift up.
-        const auto bits_left = 8 - bit_idx;
-        const auto bits_from_first_byte = bits_left < num_bits ? bits_left : num_bits;
-        uint8_t v = (data[byte_idx] >> bit_idx) & (uint8_t)ones(bits_from_first_byte);
-        if (num_bits > bits_left) {
-            v |= (uint8_t)((data[byte_idx + 1] & (uint8_t)ones(num_bits - bits_left))
-                << bits_from_first_byte);
-        }
-        return v;
+    // If we read e.g. num_bits=4 bits from bit_idx=6, then that means
+    // we should already have read 6 bits from the first byte, so we shift those away.
+    // then we take the remaining 2 upper bits.
+    // and 2 are left from the next byte, which we have to shift up.
+    const uint64_t bits_left = 8 - bit_idx;
+    // We shift away the bits we do not want, but we might have extra bits we didn't ask for
+    // (num_bits < bits_left). If (num_bits < bits_left), the branch below is not taken and the
+    // final mask in the return statement will get rid of these bits.
+    uint64_t v = data[byte_idx] >> bit_idx;
+    if (num_bits > bits_left) {
+        // We don't need to mask data here, because all the extra bits we do not want are masked
+        // away in the return statement as well.
+        v |= (uint64_t)data[byte_idx + 1] << bits_left;
     }
+    return (uint8_t)(v & ones(num_bits));
 }
 
 static void write_bits(
@@ -71,14 +70,20 @@ static void write_bits(
 {
     assert(num_bits <= 8);
     assert(byte_idx * 8 + bit_idx + num_bits <= data.size() * 8);
+    const uint64_t v_bits = v & ones(num_bits);
     if (bit_idx == 0) {
-        data[byte_idx] = v & (uint8_t)ones(num_bits);
+        data[byte_idx] = (uint8_t)v_bits;
     } else {
         const auto bits_left = 8 - bit_idx;
-        const auto bits_for_first_byte = bits_left < num_bits ? bits_left : num_bits;
-        data[byte_idx] |= (uint8_t)((v & ones(bits_for_first_byte)) << bit_idx);
+        // There is a similar situation going on as in read_bits. Either we only write to a single
+        // byte in which case num_bits <= bits_left and we already masked num_bits of v.
+        // In this case we do not have to mask away anything of v because there should not be any
+        // extra bits in there.
+        // If num_bits > bits_left, the extra bits will not fit into a u8 and will be truncated by
+        // the cast to uint8_t.
+        data[byte_idx] |= (uint8_t)(v_bits << bit_idx);
         if (num_bits > bits_left) {
-            data[byte_idx + 1] = (uint8_t)((v >> bits_for_first_byte) & ones(num_bits - bits_left));
+            data[byte_idx + 1] = (uint8_t)(v >> bits_left);
         }
     }
 }
