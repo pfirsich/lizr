@@ -83,7 +83,7 @@ static void write_bits(
         // the cast to uint8_t.
         data[byte_idx] |= (uint8_t)(v_bits << bit_idx);
         if (num_bits > bits_left) {
-            data[byte_idx + 1] = (uint8_t)(v >> bits_left);
+            data[byte_idx + 1] = (uint8_t)(v_bits >> bits_left);
         }
     }
 }
