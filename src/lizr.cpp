@@ -88,12 +88,12 @@ static void write_bits(
     }
 }
 
-static size_t cur_byte(lizr_buffer* buf)
+static constexpr size_t cur_byte(lizr_buffer* buf)
 {
     return buf->cursor_bits / 8;
 }
 
-static size_t cur_bit(lizr_buffer* buf)
+static constexpr size_t cur_bit(lizr_buffer* buf)
 {
     return buf->cursor_bits % 8;
 }
@@ -198,7 +198,7 @@ EXPORT bool lizr_align_byte(lizr_buffer* buf)
 }
 
 template <typename T>
-T clamp(T v, T min, T max)
+static constexpr T clamp(T v, T min, T max)
 {
     if (v < min) {
         return min;
