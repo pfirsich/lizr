@@ -1,7 +1,7 @@
 // This is all AI-generated (Claude Sonnet). They all just passed, but it's better than nothing.
 // I would not write this myself.
 
-#include "lizr.h"
+#include "lizr.hpp"
 
 #ifdef NDEBUG
 #error "lizr tests rely on assert(); build without NDEBUG"
