@@ -115,7 +115,7 @@ EXPORT bool lizr_bits(lizr_buffer* buf, void* data, size_t data_size, size_t num
     }
     assert((num_bits + 7) / 8 <= data_size);
     if (buf->mode == LIZR_MODE_READ) {
-        if (buf->cursor_bits + num_bits > buf->capacity_bits) {
+        if (num_bits > buf->capacity_bits - buf->cursor_bits) {
             buf->error = LIZR_ERROR_INPUT_EXHAUSTED;
             return false;
         }
