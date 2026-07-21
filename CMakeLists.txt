@@ -16,3 +16,9 @@ if ((CMAKE_CXX_COMPILER_ID STREQUAL "GNU") OR (CMAKE_CXX_COMPILER_ID STREQUAL "C
     target_compile_options(lizr PRIVATE -Wno-missing-field-initializers)
     target_compile_options(lizr PRIVATE -fno-rtti -fno-exceptions)
 endif()
+
+option(LIZR_BUILD_TESTS "Build tests" ${PROJECT_IS_TOP_LEVEL})
+if(LIZR_BUILD_TESTS)
+  add_executable(lizr-test test/main.cpp)
+  target_link_libraries(lizr-test PRIVATE lizr)
+endif()
