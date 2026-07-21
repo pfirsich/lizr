@@ -1,0 +1,280 @@
+#include "lizr.h"
+
+#include <bit>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <span>
+
+static_assert(std::endian::native == std::endian::little, "lizr requires a little endian platform");
+
+#if defined(WIN32)
+#define EXPORT extern "C" __declspec(dllexport)
+#else
+#define EXPORT extern "C"
+#endif
+
+EXPORT lizr_buffer lizr_writer(void* data, size_t size)
+{
+    return lizr_buffer {
+        .data = { .output = (uint8_t*)data },
+        .capacity_bits = size * 8,
+        .mode = LIZR_MODE_WRITE,
+    };
+}
+
+EXPORT lizr_buffer lizr_reader(const void* data, size_t size)
+{
+    return lizr_buffer {
+        .data = { .input = (const uint8_t*)data },
+        .capacity_bits = size * 8,
+        .mode = LIZR_MODE_READ,
+    };
+}
+
+static constexpr uint64_t ones(uint64_t num_bits)
+{
+    if (num_bits == 64) {
+        return 0xFFFF'FFFF'FFFF'FFFF;
+    }
+    return ((uint64_t)1 << num_bits) - 1;
+}
+
+// We read at most one byte's worth of bits (i.e. <= 8) from one to two bytes (depending on bit
+// index)
+static uint8_t read_bits(
+    std::span<const uint8_t> data, size_t byte_idx, size_t bit_idx, size_t num_bits)
+{
+    assert(bit_idx < 8);
+    assert(num_bits <= 8);
+    assert(byte_idx * 8 + bit_idx + num_bits <= data.size() * 8);
+    if (bit_idx == 0) {
+        return data[byte_idx] & (uint8_t)ones(num_bits);
+    } else {
+        // If we read e.g. num_bits=4 bits from bit_idx=6, then that means
+        // we should already have read 6 bits from the first byte, so we shift those away.
+        // then we take the remaining 2 upper bits.
+        // and 2 are left from the next byte, which we have to shift up.
+        const auto bits_left = 8 - bit_idx;
+        const auto bits_from_first_byte = bits_left < num_bits ? bits_left : num_bits;
+        uint8_t v = (data[byte_idx] >> bit_idx) & (uint8_t)ones(bits_from_first_byte);
+        if (num_bits > bits_left) {
+            v |= (uint8_t)((data[byte_idx + 1] & (uint8_t)ones(num_bits - bits_left))
+                << bits_from_first_byte);
+        }
+        return v;
+    }
+}
+
+static void write_bits(
+    std::span<uint8_t> data, size_t byte_idx, size_t bit_idx, uint8_t v, size_t num_bits)
+{
+    assert(num_bits <= 8);
+    assert(byte_idx * 8 + bit_idx + num_bits <= data.size() * 8);
+    if (bit_idx == 0) {
+        data[byte_idx] = v & (uint8_t)ones(num_bits);
+    } else {
+        const auto bits_left = 8 - bit_idx;
+        const auto bits_for_first_byte = bits_left < num_bits ? bits_left : num_bits;
+        data[byte_idx] |= (uint8_t)((v & ones(bits_for_first_byte)) << bit_idx);
+        if (num_bits > bits_left) {
+            data[byte_idx + 1] = (uint8_t)((v >> bits_for_first_byte) & ones(num_bits - bits_left));
+        }
+    }
+}
+
+static size_t cur_byte(lizr_buffer* buf)
+{
+    return buf->cursor_bits / 8;
+}
+
+static size_t cur_bit(lizr_buffer* buf)
+{
+    return buf->cursor_bits % 8;
+}
+
+std::span<const uint8_t> input(lizr_buffer* buf)
+{
+    return { buf->data.input, buf->capacity_bits / 8 };
+}
+
+std::span<uint8_t> output(lizr_buffer* buf)
+{
+    return { buf->data.output, buf->capacity_bits / 8 };
+}
+
+EXPORT bool lizr_bits(lizr_buffer* buf, void* data, size_t data_size, size_t num_bits)
+{
+    if (buf->error) {
+        return false;
+    }
+    assert((num_bits + 7) / 8 <= data_size);
+    if (buf->mode == LIZR_MODE_READ) {
+        if (buf->cursor_bits + num_bits > buf->capacity_bits) {
+            buf->error = LIZR_ERROR_INPUT_EXHAUSTED;
+            return false;
+        }
+
+        auto dst = (uint8_t*)data;
+        const auto num_bytes = num_bits / 8;
+
+        // First try a fast path (memcpy) if we are on bit 0 in src and dst
+        if (cur_bit(buf) == 0 && num_bits / 8 > 0) {
+            memcpy(dst, buf->data.input + cur_byte(buf), num_bytes);
+            buf->cursor_bits += num_bytes * 8;
+        } else if (num_bits / 8 > 0) {
+            const auto num_bytes = num_bits / 8;
+            for (size_t i = 0; i < num_bytes; ++i) {
+                dst[i] = read_bits(input(buf), cur_byte(buf), cur_bit(buf), 8);
+                buf->cursor_bits += 8;
+            }
+        }
+        num_bits -= num_bytes * 8;
+
+        // Then copy the remaining bits
+        if (num_bits > 0) {
+            assert(num_bits < 8);
+            dst[num_bytes] = read_bits(input(buf), cur_byte(buf), cur_bit(buf), num_bits);
+            buf->cursor_bits += num_bits;
+        }
+
+        // Like we promised in the header, we need to zero out the remaining bytes of data
+        const auto bytes_written = num_bytes + (num_bits > 0 ? 1 : 0);
+        if (data_size > bytes_written) {
+            memset(dst + bytes_written, 0, data_size - bytes_written);
+        }
+
+        return true;
+    } else {
+        assert(buf->mode == LIZR_MODE_WRITE);
+        if (buf->cursor_bits + num_bits > buf->capacity_bits) {
+            buf->error = LIZR_ERROR_OUTPUT_FULL;
+            return false;
+        }
+
+        auto src = (const uint8_t*)data;
+        const auto num_bytes = num_bits / 8;
+
+        // First try a fast path (memcpy) if we are on bit 0 in src and dst
+        if (cur_bit(buf) == 0 && num_bits / 8 > 0) {
+            memcpy(buf->data.output + cur_byte(buf), src, num_bytes);
+            buf->cursor_bits += num_bytes * 8;
+        } else if (num_bits / 8 > 0) {
+            const auto num_bytes = num_bits / 8;
+            for (size_t i = 0; i < num_bytes; ++i) {
+                write_bits(output(buf), cur_byte(buf), cur_bit(buf), src[i], 8);
+                buf->cursor_bits += 8;
+            }
+        }
+        num_bits -= num_bytes * 8;
+
+        // Then copy the remaining bits
+        if (num_bits > 0) {
+            assert(num_bits < 8);
+            write_bits(output(buf), cur_byte(buf), cur_bit(buf), src[num_bytes], num_bits);
+            buf->cursor_bits += num_bits;
+        }
+
+        return true;
+    }
+}
+
+EXPORT bool lizr_align_byte(lizr_buffer* buf)
+{
+    const auto align = 8 - (buf->cursor_bits % 8);
+    if (align == 8) {
+        return true;
+    }
+    if (buf->cursor_bits + align > buf->capacity_bits) {
+        return false;
+    }
+    buf->cursor_bits += align;
+    return true;
+}
+
+template <typename T>
+T clamp(T v, T min, T max)
+{
+    if (v < min) {
+        return min;
+    } else if (v > max) {
+        return max;
+    }
+    return v;
+}
+
+EXPORT bool lizr_f32_range(lizr_buffer* buf, float* v, float min, float max, uint32_t num_bits)
+{
+    assert(min <= max);
+    if (buf->mode == LIZR_MODE_READ) {
+        *v = {};
+        uint64_t temp;
+        if (!lizr_bits(buf, &temp, sizeof(temp), num_bits)) {
+            return false;
+        }
+        *v = (float)temp / (float)ones(num_bits) * (max - min) + min;
+        return true;
+    } else {
+        assert(buf->mode == LIZR_MODE_WRITE);
+        assert(*v >= min);
+        assert(*v <= max);
+        const auto t = clamp((clamp(*v, min, max) - min) / (max - min), 0.0f, 1.0f);
+        auto i = (uint64_t)(t * (float)ones(num_bits));
+        return lizr_bits(buf, &i, sizeof(i), num_bits);
+    }
+}
+
+EXPORT bool lizr_u64_range(lizr_buffer* buf, uint64_t* v, uint64_t min, uint64_t max)
+{
+    assert(min <= max);
+    if (buf->mode == LIZR_MODE_READ) {
+        *v = {};
+        uint64_t temp;
+        if (!lizr_bits(buf, &temp, sizeof(temp), (size_t)std::bit_width(max - min))) {
+            return false;
+        }
+        if (min + temp > max) {
+            buf->error = LIZR_ERROR_MALFORMED_DATA;
+            return false;
+        }
+        *v = min + temp;
+        return true;
+    } else {
+        assert(buf->mode == LIZR_MODE_WRITE);
+        assert(*v >= min);
+        assert(*v <= max);
+        auto temp = clamp(*v, min, max) - min;
+        return lizr_bits(buf, &temp, sizeof(temp), (size_t)std::bit_width(max - min));
+    }
+}
+
+EXPORT bool lizr_i64_range(lizr_buffer* buf, int64_t* v, int64_t min, int64_t max)
+{
+    assert(min <= max);
+    // A negative value is represented as 2^64 + v and casting to unsigned
+    // gives us exactly that value (defined since C++20).
+    // If both v and min are negative, 2^64 cancels. If only min is negative, we get:
+    // v - (2^64 + min) = v - min - 2^64, which wraps around to v - min, but
+    // it's defined now because the values are unsigned.
+    uint64_t temp = (uint64_t)clamp(*v, min, max) - (uint64_t)min;
+    const auto ok = lizr_u64_range(buf, &temp, 0, (uint64_t)max - (uint64_t)min);
+    *v = (int64_t)(temp + (uint64_t)min);
+    return ok;
+}
+
+EXPORT bool lizr_bytes(lizr_buffer* buf, void* data, size_t* data_size, size_t max_size)
+{
+    uint64_t read_size = (uint64_t)*data_size;
+    if (!lizr_u64_range(buf, &read_size, 0, max_size)) {
+        return false;
+    }
+    if (read_size > *data_size) {
+        buf->error = LIZR_ERROR_MALFORMED_DATA;
+        return false;
+    }
+    *data_size = (size_t)read_size;
+    if (!lizr_align_byte(buf)) {
+        return false;
+    }
+    return lizr_bits(buf, data, *data_size, *data_size * 8);
+}
