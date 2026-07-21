@@ -171,6 +171,190 @@ void test_bits_errors_are_sticky()
     assert(r.cursor_bits == rcursor_after_error);
 }
 
+void test_skip_reader()
+{
+    uint8_t buf[4] = {};
+    auto w = lizr_writer(buf, sizeof(buf));
+    uint8_t prefix = 5;
+    uint8_t ignored = 0x55;
+    uint8_t suffix = 0x2A;
+    assert(lizr_bits(&w, &prefix, sizeof(prefix), 3));
+    assert(lizr_bits(&w, &ignored, sizeof(ignored), 7));
+    assert(lizr_bits(&w, &suffix, sizeof(suffix), 6));
+
+    auto r = lizr_reader(buf, sizeof(buf));
+    uint8_t prefix_out = 0;
+    uint8_t suffix_out = 0;
+    assert(lizr_bits(&r, &prefix_out, sizeof(prefix_out), 3));
+    assert(prefix_out == prefix);
+    assert(lizr_skip(&r, 7));
+    assert(r.cursor_bits == 10);
+    assert(lizr_bits(&r, &suffix_out, sizeof(suffix_out), 6));
+    assert(suffix_out == suffix);
+
+    // A zero-length skip is a successful no-op.
+    assert(lizr_skip(&r, 0));
+    assert(r.cursor_bits == 16);
+
+    // Skipping exactly to the end of the input is allowed.
+    assert(lizr_skip(&r, 16));
+    assert(r.cursor_bits == r.capacity_bits);
+}
+
+void test_skip_writer_zero_fills()
+{
+    // Keep the skip entirely within an already-started byte.
+    {
+        uint8_t buf[1] = { 0xFF };
+        auto w = lizr_writer(buf, sizeof(buf));
+        uint8_t prefix = 5;
+        uint8_t suffix = 7;
+        assert(lizr_bits(&w, &prefix, sizeof(prefix), 3));
+        assert(lizr_skip(&w, 2));
+        assert(w.cursor_bits == 5);
+        assert(lizr_bits(&w, &suffix, sizeof(suffix), 3));
+        assert(w.cursor_bits == 8);
+        assert(buf[0] == 0xE5);
+    }
+
+    // Cover whole skipped bytes as well as a partial byte at the end.
+    {
+        uint8_t buf[4];
+        memset(buf, 0xFF, sizeof(buf));
+        auto w = lizr_writer(buf, sizeof(buf));
+        uint8_t prefix = 0xAB;
+        uint8_t suffix = 0x1F;
+        assert(lizr_u8(&w, &prefix));
+        assert(lizr_skip(&w, 11));
+        assert(w.cursor_bits == 19);
+        assert(lizr_bits(&w, &suffix, sizeof(suffix), 5));
+        assert(w.cursor_bits == 24);
+
+        assert(buf[0] == 0xAB);
+        assert(buf[1] == 0x00);
+        assert(buf[2] == 0xF8);
+        assert(buf[3] == 0xFF);
+    }
+
+    uint8_t buf[1] = { 0xA5 };
+    auto w = lizr_writer(buf, sizeof(buf));
+    assert(lizr_skip(&w, 0));
+    assert(w.cursor_bits == 0);
+    assert(buf[0] == 0xA5);
+}
+
+void test_skip_errors_are_sticky()
+{
+    const uint8_t input[1] = {};
+    auto r = lizr_reader(input, sizeof(input));
+    assert(!lizr_skip(&r, 9));
+    assert(r.error == LIZR_ERROR_INPUT_EXHAUSTED);
+    assert(r.cursor_bits == 0);
+    assert(!lizr_skip(&r, 0));
+    assert(r.cursor_bits == 0);
+
+    uint8_t output[1] = {};
+    auto w = lizr_writer(output, sizeof(output));
+    assert(!lizr_skip(&w, 9));
+    assert(w.error == LIZR_ERROR_OUTPUT_FULL);
+    assert(w.cursor_bits == 0);
+    assert(!lizr_skip(&w, 0));
+    assert(w.cursor_bits == 0);
+}
+
+void test_rewind_reader()
+{
+    uint8_t buf[4] = {};
+    auto w = lizr_writer(buf, sizeof(buf));
+    uint8_t prefix = 5;
+    uint16_t middle = 0x2D3;
+    uint8_t tail = 0xB;
+    assert(lizr_bits(&w, &prefix, sizeof(prefix), 3));
+    assert(lizr_bits(&w, &middle, sizeof(middle), 10));
+    assert(lizr_bits(&w, &tail, sizeof(tail), 4));
+
+    auto r = lizr_reader(buf, sizeof(buf));
+    uint8_t prefix_out = 0;
+    uint16_t middle_out = 0;
+    uint8_t tail_out = 0;
+    assert(lizr_bits(&r, &prefix_out, sizeof(prefix_out), 3));
+    assert(lizr_bits(&r, &middle_out, sizeof(middle_out), 10));
+    assert(prefix_out == prefix);
+    assert(middle_out == middle);
+    assert(r.cursor_bits == 13);
+
+    assert(lizr_bits(&r, &tail_out, sizeof(tail_out), 4));
+    assert(tail_out == tail);
+    assert(lizr_rewind(&r, 13));
+    assert(r.cursor_bits == 13);
+    tail_out = 0;
+    assert(lizr_bits(&r, &tail_out, sizeof(tail_out), 4));
+    assert(tail_out == tail);
+
+    assert(lizr_rewind(&r, 3));
+    middle_out = 0;
+    assert(lizr_bits(&r, &middle_out, sizeof(middle_out), 10));
+    assert(middle_out == middle);
+
+    assert(lizr_rewind(&r, 0));
+    prefix_out = 0;
+    assert(lizr_bits(&r, &prefix_out, sizeof(prefix_out), 3));
+    assert(prefix_out == prefix);
+}
+
+void test_rewind_writer_truncates()
+{
+    // Rewind to the middle of a byte, then replace the truncated bits.
+    {
+        uint8_t buf[4] = {};
+        auto w = lizr_writer(buf, sizeof(buf));
+        uint32_t original = 0x00ABCDEF;
+        assert(lizr_bits(&w, &original, sizeof(original), 24));
+        assert(lizr_rewind(&w, 10));
+        assert(w.cursor_bits == 10);
+        assert(buf[0] == 0xEF);
+        assert(buf[1] == 0x01);
+        assert(buf[2] == 0x00);
+
+        uint8_t replacement = 0x2A;
+        uint8_t tail = 0x5C;
+        assert(lizr_bits(&w, &replacement, sizeof(replacement), 6));
+        assert(lizr_u8(&w, &tail));
+        assert(w.cursor_bits == 24);
+
+        auto r = lizr_reader(buf, 3);
+        uint16_t retained = 0;
+        uint8_t replacement_out = 0;
+        uint8_t tail_out = 0;
+        assert(lizr_bits(&r, &retained, sizeof(retained), 10));
+        assert(lizr_bits(&r, &replacement_out, sizeof(replacement_out), 6));
+        assert(lizr_u8(&r, &tail_out));
+        assert(retained == (original & 0x3FF));
+        assert(replacement_out == replacement);
+        assert(tail_out == tail);
+    }
+
+    // Rewind on a byte boundary, including all the way back to the start.
+    {
+        uint8_t buf[4] = {};
+        auto w = lizr_writer(buf, sizeof(buf));
+        uint32_t original = 0xDEADBEEF;
+        assert(lizr_u32(&w, &original));
+        assert(lizr_rewind(&w, 8));
+        assert(w.cursor_bits == 8);
+        assert(buf[0] == 0xEF);
+        assert(buf[1] == 0x00);
+        assert(buf[2] == 0x00);
+        assert(buf[3] == 0x00);
+
+        assert(lizr_rewind(&w, 0));
+        assert(w.cursor_bits == 0);
+        for (uint8_t byte : buf) {
+            assert(byte == 0);
+        }
+    }
+}
+
 void test_align_byte()
 {
     uint8_t buf[8] = {};
@@ -415,6 +599,11 @@ int main()
     test_bits_many_small_fields();
     test_bits_zero_fill();
     test_bits_errors_are_sticky();
+    test_skip_reader();
+    test_skip_writer_zero_fills();
+    test_skip_errors_are_sticky();
+    test_rewind_reader();
+    test_rewind_writer_truncates();
     test_align_byte();
     test_f32_range_roundtrip();
     test_u64_range_roundtrip();
