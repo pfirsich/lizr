@@ -286,9 +286,11 @@ EXPORT bool lizr_i64_range(lizr_buffer* buf, int64_t* v, int64_t min, int64_t ma
     // v - (2^64 + min) = v - min - 2^64, which wraps around to v - min, but
     // it's defined now because the values are unsigned.
     uint64_t temp = (uint64_t)clamp(*v, min, max) - (uint64_t)min;
-    const auto ok = lizr_u64_range(buf, &temp, 0, (uint64_t)max - (uint64_t)min);
+    if (!lizr_u64_range(buf, &temp, 0, (uint64_t)max - (uint64_t)min)) {
+        return false;
+    }
     *v = (int64_t)(temp + (uint64_t)min);
-    return ok;
+    return true;
 }
 
 EXPORT bool lizr_bytes(lizr_buffer* buf, void* data, size_t* data_size, size_t max_size)
