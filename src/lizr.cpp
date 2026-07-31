@@ -38,12 +38,13 @@ static constexpr uint64_t ones(uint64_t num_bits)
 
 // We read at most one byte's worth of bits (i.e. <= 8) from one to two bytes (depending on bit
 // index)
-static uint8_t read_bits(
-    std::span<const uint8_t> data, size_t byte_idx, size_t bit_idx, size_t num_bits)
+uint8_t read_bits(std::span<const uint8_t> data, size_t bit_position, size_t num_bits)
 {
-    assert(bit_idx < 8);
     assert(num_bits <= 8);
-    assert(byte_idx * 8 + bit_idx + num_bits <= data.size() * 8);
+    assert(bit_position <= data.size() * 8);
+    assert(num_bits <= data.size() * 8 - bit_position);
+    const auto byte_idx = bit_position / 8;
+    const auto bit_idx = bit_position % 8;
     // If we read e.g. num_bits=4 bits from bit_idx=6, then that means
     // we should already have read 6 bits from the first byte, so we shift those away.
     // then we take the remaining 2 upper bits.
@@ -61,11 +62,13 @@ static uint8_t read_bits(
     return (uint8_t)(v & ones(num_bits));
 }
 
-static void write_bits(
-    std::span<uint8_t> data, size_t byte_idx, size_t bit_idx, uint8_t v, size_t num_bits)
+static void write_bits(std::span<uint8_t> data, size_t bit_position, uint8_t v, size_t num_bits)
 {
     assert(num_bits <= 8);
-    assert(byte_idx * 8 + bit_idx + num_bits <= data.size() * 8);
+    assert(bit_position <= data.size() * 8);
+    assert(num_bits <= data.size() * 8 - bit_position);
+    const auto byte_idx = bit_position / 8;
+    const auto bit_idx = bit_position % 8;
     const uint64_t v_bits = v & ones(num_bits);
     if (bit_idx == 0) {
         data[byte_idx] = (uint8_t)v_bits;
@@ -84,16 +87,6 @@ static void write_bits(
     }
 }
 
-static constexpr size_t cur_byte(lizr_buffer* buf)
-{
-    return buf->cursor_bits / 8;
-}
-
-static constexpr size_t cur_bit(lizr_buffer* buf)
-{
-    return buf->cursor_bits % 8;
-}
-
 std::span<const uint8_t> input(lizr_buffer* buf)
 {
     return { buf->data.input, buf->capacity_bits / 8 };
@@ -104,91 +97,72 @@ std::span<uint8_t> output(lizr_buffer* buf)
     return { buf->data.output, buf->capacity_bits / 8 };
 }
 
-EXPORT bool lizr_bits(lizr_buffer* buf, void* data, size_t data_size, size_t num_bits)
-{
-    if (buf->error) {
-        return false;
-    }
-    assert((num_bits + 7) / 8 <= data_size);
-    if (buf->mode == LIZR_MODE_READ) {
-        if (num_bits > buf->capacity_bits - buf->cursor_bits) {
-            buf->error = LIZR_ERROR_INPUT_EXHAUSTED;
-            return false;
-        }
-
-        auto dst = (uint8_t*)data;
-        const auto num_bytes = num_bits / 8;
-
-        // First try a fast path (memcpy) if we are on bit 0 in src and dst
-        if (cur_bit(buf) == 0 && num_bits / 8 > 0) {
-            memcpy(dst, buf->data.input + cur_byte(buf), num_bytes);
-            buf->cursor_bits += num_bytes * 8;
-        } else if (num_bits / 8 > 0) {
-            const auto num_bytes = num_bits / 8;
-            for (size_t i = 0; i < num_bytes; ++i) {
-                dst[i] = read_bits(input(buf), cur_byte(buf), cur_bit(buf), 8);
-                buf->cursor_bits += 8;
-            }
-        }
-        num_bits -= num_bytes * 8;
-
-        // Then copy the remaining bits
-        if (num_bits > 0) {
-            assert(num_bits < 8);
-            dst[num_bytes] = read_bits(input(buf), cur_byte(buf), cur_bit(buf), num_bits);
-            buf->cursor_bits += num_bits;
-        }
-
-        // Like we promised in the header, we need to zero out the remaining bytes of data
-        const auto bytes_written = num_bytes + (num_bits > 0 ? 1 : 0);
-        if (data_size > bytes_written) {
-            memset(dst + bytes_written, 0, data_size - bytes_written);
-        }
-
-        return true;
-    } else {
-        assert(buf->mode == LIZR_MODE_WRITE);
-        if (buf->cursor_bits + num_bits > buf->capacity_bits) {
-            buf->error = LIZR_ERROR_OUTPUT_FULL;
-            return false;
-        }
-
-        auto src = (const uint8_t*)data;
-        const auto num_bytes = num_bits / 8;
-
-        // First try a fast path (memcpy) if we are on bit 0 in src and dst
-        if (cur_bit(buf) == 0 && num_bits / 8 > 0) {
-            memcpy(buf->data.output + cur_byte(buf), src, num_bytes);
-            buf->cursor_bits += num_bytes * 8;
-        } else if (num_bits / 8 > 0) {
-            const auto num_bytes = num_bits / 8;
-            for (size_t i = 0; i < num_bytes; ++i) {
-                write_bits(output(buf), cur_byte(buf), cur_bit(buf), src[i], 8);
-                buf->cursor_bits += 8;
-            }
-        }
-        num_bits -= num_bytes * 8;
-
-        // Then copy the remaining bits
-        if (num_bits > 0) {
-            assert(num_bits < 8);
-            write_bits(output(buf), cur_byte(buf), cur_bit(buf), src[num_bytes], num_bits);
-            buf->cursor_bits += num_bits;
-        }
-
-        return true;
-    }
-}
-
-template <typename T>
-static constexpr T min(T a, T b)
-{
-    return a < b ? a : b;
-}
-
 static constexpr size_t num_bytes_for_bits(size_t bits)
 {
     return bits / 8 + (bits % 8 != 0);
+}
+
+EXPORT bool lizr_bits(lizr_buffer* buf, void* data, size_t data_size, size_t num_bits)
+{
+    assert(num_bytes_for_bits(num_bits) <= data_size);
+    if (buf->error) {
+        return false;
+    }
+    if (num_bits > buf->capacity_bits - buf->cursor_bits) {
+        buf->error
+            = buf->mode == LIZR_MODE_READ ? LIZR_ERROR_INPUT_EXHAUSTED : LIZR_ERROR_OUTPUT_FULL;
+        return false;
+    }
+
+    const auto start_byte = buf->cursor_bits / 8;
+    const auto bit_offset = buf->cursor_bits % 8;
+    const auto whole_bytes = num_bits / 8;
+    const auto extra_bits = num_bits % 8;
+
+    if (buf->mode == LIZR_MODE_READ) {
+        auto dst = (uint8_t*)data;
+
+        // Try a fast path (memcpy) if we are on bit 0
+        if (bit_offset == 0 && whole_bytes > 0) {
+            memcpy(dst, buf->data.input + start_byte, whole_bytes);
+        } else {
+            for (size_t i = 0; i < whole_bytes; ++i) {
+                dst[i] = read_bits(input(buf), buf->cursor_bits + i * 8, 8);
+            }
+        }
+
+        // Copy the remaining bits
+        if (extra_bits) {
+            dst[whole_bytes]
+                = read_bits(input(buf), buf->cursor_bits + whole_bytes * 8, extra_bits);
+        }
+
+        // Like we promised in the header, we need to zero out the remaining bytes of data
+        const auto bytes_written = num_bytes_for_bits(num_bits);
+        if (data_size > bytes_written) {
+            memset(dst + bytes_written, 0, data_size - bytes_written);
+        }
+    } else {
+        assert(buf->mode == LIZR_MODE_WRITE);
+
+        auto src = (const uint8_t*)data;
+
+        if (bit_offset == 0 && whole_bytes > 0) {
+            memcpy(buf->data.output + start_byte, src, whole_bytes);
+        } else if (num_bits / 8 > 0) {
+            for (size_t i = 0; i < whole_bytes; ++i) {
+                write_bits(output(buf), buf->cursor_bits + i * 8, src[i], 8);
+            }
+        }
+
+        if (extra_bits) {
+            write_bits(
+                output(buf), buf->cursor_bits + whole_bytes * 8, src[whole_bytes], extra_bits);
+        }
+    }
+
+    buf->cursor_bits += num_bits;
+    return true;
 }
 
 EXPORT bool lizr_skip(lizr_buffer* buf, size_t num_bits)
