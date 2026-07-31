@@ -48,6 +48,7 @@ bool lizr_rewind(lizr_buffer* buf, size_t new_position_bits);
 bool lizr_f32_range(lizr_buffer* buf, float* v, float min, float max, uint32_t num_bits);
 bool lizr_u64_range(lizr_buffer* buf, uint64_t* v, uint64_t min, uint64_t max);
 bool lizr_i64_range(lizr_buffer* buf, int64_t* v, int64_t min, int64_t max);
+
 // This writes the size, aligns to full bytes and then does a memcpy.
 // This is much more efficient for large binary data.
 // max_size is used to size the data_size.

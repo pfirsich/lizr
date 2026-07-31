@@ -6,13 +6,9 @@
 #include <cstring>
 #include <span>
 
-static_assert(std::endian::native == std::endian::little, "lizr requires a little endian platform");
+#include "export.h"
 
-#if defined(WIN32)
-#define EXPORT extern "C" __declspec(dllexport)
-#else
-#define EXPORT extern "C"
-#endif
+static_assert(std::endian::native == std::endian::little, "lizr requires a little endian platform");
 
 EXPORT lizr_buffer lizr_writer(void* data, size_t size)
 {
