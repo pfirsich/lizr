@@ -6,7 +6,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS on)
 
-add_library(lizr src/lizr.cpp)
+add_library(lizr src/lizr.cpp src/delta.cpp)
 target_include_directories(lizr PUBLIC include/)
 
 if ((CMAKE_CXX_COMPILER_ID STREQUAL "GNU") OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang"))
@@ -21,4 +21,7 @@ option(LIZR_BUILD_TESTS "Build tests" ${PROJECT_IS_TOP_LEVEL})
 if(LIZR_BUILD_TESTS)
   add_executable(lizr-test test/main.cpp)
   target_link_libraries(lizr-test PRIVATE lizr)
+
+  add_executable(lizr-delta-test test/delta.cpp)
+  target_link_libraries(lizr-delta-test PRIVATE lizr)
 endif()
