@@ -247,7 +247,7 @@ EXPORT bool lizr_f32_range(lizr_buffer* buf, float* v, float min, float max, uin
         assert(buf->mode == LIZR_MODE_WRITE);
         assert(*v >= min);
         assert(*v <= max);
-        const auto t = clamp((clamp(*v, min, max) - min) / (max - min), 0.0f, 1.0f);
+        const auto t = clamp((*v - min) / (max - min), 0.0f, 1.0f);
         auto i = (uint64_t)(t * (float)ones(num_bits));
         return lizr_bits(buf, &i, sizeof(i), num_bits);
     }
