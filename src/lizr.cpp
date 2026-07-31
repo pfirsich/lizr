@@ -262,7 +262,7 @@ EXPORT bool lizr_u64_range(lizr_buffer* buf, uint64_t* v, uint64_t min, uint64_t
         if (!lizr_bits(buf, &temp, sizeof(temp), (size_t)std::bit_width(max - min))) {
             return false;
         }
-        if (min + temp > max) {
+        if (temp > max - min) {
             buf->error = LIZR_ERROR_MALFORMED_DATA;
             return false;
         }
